@@ -987,9 +987,9 @@ def parse_playback_index(output: str) -> tuple[list[int], float]:
     audio: dict[int, float] = {}
     for line in output.strip().splitlines():
         parts = line.strip().split(",")
-        if len(parts) != 5:
+        if len(parts) < 5:
             continue
-        codec_type, index_str, ts_str, dur_str, flags = parts
+        codec_type, index_str, ts_str, dur_str, flags = parts[:5]
         try:
             index = int(index_str)
             if codec_type == "video":

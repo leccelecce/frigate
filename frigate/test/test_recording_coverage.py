@@ -551,3 +551,27 @@ class TestParsePlaybackIndex(unittest.TestCase):
         keyframes, audio_duration = parse_playback_index(output)
         assert keyframes == [0, 1000]
         assert audio_duration == 0.064
+
+    def test_extra_trailing_fields_are_ignored(self):
+        output = "\n".join(
+            [
+                "video,0,0.000000,0.040000,K__,extra",
+                "audio,1,0.000000,0.064000,K__,extra,more",
+                "video,0,1.000000,0.040000,K__,extra",
+            ]
+        )
+        keyframes, audio_duration = parse_playback_index(output)
+        assert keyframes == [0, 1000]
+        assert audio_duration == 0.064
+
+    def test_lines_with_too_few_fields_are_skipped(self):
+        output = "\n".join(
+            [
+                "video,0,0.000000,0.040000",
+                "video,0,0.000000,0.040000,K__",
+                "garbage",
+            ]
+        )
+        keyframes, audio_duration = parse_playback_index(output)
+        assert keyframes == [0]
+        assert audio_duration == 0.0
