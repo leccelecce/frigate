@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from peewee import SqliteDatabase
 
 from frigate.api.media import _vod_response
+from frigate.api.record import recordings_coverage
 from frigate.const import MAX_SEGMENT_DURATION
 from frigate.models import Recordings
 from frigate.util.media import parse_playback_index
@@ -17,6 +18,7 @@ from frigate.util.recording_coverage import (
     null_audio_glitches,
     plan_clip,
     realized_timeline,
+    realized_timelines,
     recording_overlap,
     resolve_coverage,
     stream_media_summary,
@@ -513,6 +515,106 @@ class TestVodAudioCutShort(CoverageDbTestCase):
         assert timeline[0]["duration"] > 0
 
 
+class TestVodEmptyAudioTrack(CoverageDbTestCase):
+    """Rows whose audio track holds no samples play as video-only."""
+
+    KEYFRAMES = [0, 2000, 4000, 6000, 8000]
+
+    def _insert_rows(self, audio_durations, stream_type="main", prefix="m"):
+        # a camera that advertises AAC but never sends audio packets
+        for idx, audio_duration in enumerate(audio_durations):
+            start = 1000.0 + idx * 10
+            self._insert(
+                f"{prefix}{idx}",
+                start,
+                start + 10.0,
+                stream_type,
+                has_audio=True,
+                audio_codec="aac",
+                audio_rate=16000,
+                video_codec="h264",
+                keyframes=self.KEYFRAMES,
+                audio_duration=audio_duration,
+            )
+
+    def _response(self, start, end):
+        return asyncio.run(_vod_response("front_door", start, end))
+
+    def test_multi_clip_range_is_served(self):
+        self._insert_rows([0.0, 0.0, 0.0])
+        response = self._response(1000.0, 1030.0)
+        assert response.status_code == 200
+        clips = json.loads(response.body)["sequences"][0]["clips"]
+        assert [c["path"] for c in clips] == [f"/tmp/m{n}.mp4" for n in range(3)]
+
+    def test_mid_file_start_is_served(self):
+        self._insert_rows([0.0, 0.0, 0.0])
+        response = self._response(1005.0, 1030.0)
+        assert response.status_code == 200
+        clips = json.loads(response.body)["sequences"][0]["clips"]
+        assert clips[0]["clipFrom"] == 4000
+        assert len(clips) == 3
+
+    def test_realized_timelines_report_playable_clips(self):
+        self._insert_rows([0.0, 0.0, 0.0])
+        timelines = realized_timelines(resolve_coverage("front_door", 1005.0, 1030.0))
+        assert all(t["duration"] > 0 for t in timelines["auto"])
+        assert all(t["duration"] > 0 for t in timelines["main"])
+
+    def test_rows_report_no_audio_after_nulling(self):
+        self._insert_rows([0.0, 0.0])
+        nulled = null_audio_glitches(resolve_coverage("front_door", 1000.0, 1020.0))
+        assert [i.main.has_audio for i in nulled] == [False, False]
+
+    def test_coverage_endpoint_reports_empty_audio_as_no_audio(self):
+        self._insert_rows([0.0, 0.0])
+        response = asyncio.run(recordings_coverage("front_door", 1000.0, 1020.0))
+        streams = json.loads(response.body)["streams"]
+        assert streams["main"]["has_audio"] is False
+
+    def test_coverage_endpoint_keeps_real_audio(self):
+        self._insert_rows([10.0, 10.0])
+        response = asyncio.run(recordings_coverage("front_door", 1000.0, 1020.0))
+        streams = json.loads(response.body)["streams"]
+        assert streams["main"]["has_audio"] is True
+
+    def test_mixed_with_real_audio_drops_empty_rows(self):
+        # on a stream that does carry audio, an empty-audio row is a glitch
+        # like any video-only row, so it becomes a gap instead of
+        # failing the track count check
+        self._insert_rows([10.0, 0.0, 10.0])
+        response = self._response(1000.0, 1030.0)
+        assert response.status_code == 200
+        clips = json.loads(response.body)["sequences"][0]["clips"]
+        assert [c["path"] for c in clips] == ["/tmp/m0.mp4", "/tmp/m2.mp4"]
+        assert all("tracks" not in c for c in clips)
+
+    def test_empty_main_with_audio_sub_serves_video_only(self):
+        self._insert_rows([0.0], stream_type="main", prefix="m")
+        self._insert(
+            "s1",
+            1010.0,
+            1020.0,
+            "sub",
+            has_audio=True,
+            audio_codec="aac",
+            audio_rate=16000,
+            video_codec="h264",
+            keyframes=self.KEYFRAMES,
+            audio_duration=10.0,
+        )
+        response = self._response(1000.0, 1020.0)
+        assert response.status_code == 200
+        clips = json.loads(response.body)["sequences"][0]["clips"]
+        assert [c["path"] for c in clips] == ["/tmp/m0.mp4", "/tmp/s1.mp4"]
+        assert all(c["tracks"] == "v" for c in clips)
+
+    def test_unknown_audio_length_is_untouched(self):
+        self._insert_rows([None, None])
+        nulled = null_audio_glitches(resolve_coverage("front_door", 1000.0, 1020.0))
+        assert [i.main.has_audio for i in nulled] == [True, True]
+
+
 class TestParsePlaybackIndex(unittest.TestCase):
     def test_splits_video_keyframes_from_audio_duration(self):
         output = "\n".join(
@@ -528,6 +630,20 @@ class TestParsePlaybackIndex(unittest.TestCase):
         keyframes, audio_duration = parse_playback_index(output)
         assert keyframes == [0, 1000]
         assert audio_duration == 0.128
+
+    def test_audio_packets_without_durations_report_unknown(self):
+        # ffprobe reports N/A when it cannot tell a packet's length; the
+        # track is not empty, so it must not read as 0.0
+        keyframes, audio_duration = parse_playback_index(
+            "\n".join(
+                [
+                    "video,0,0.000000,0.040000,K__",
+                    "audio,1,0.000000,N/A,K__",
+                ]
+            )
+        )
+        assert keyframes == [0]
+        assert audio_duration is None
 
     def test_no_audio_packets_reports_zero(self):
         keyframes, audio_duration = parse_playback_index(

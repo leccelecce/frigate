@@ -228,6 +228,44 @@ def stream_has_audio(intervals: list[CoverageInterval], main: bool) -> bool:
     )
 
 
+def demote_empty_audio(intervals: list[CoverageInterval]) -> list[CoverageInterval]:
+    """Mark rows whose audio track holds no samples as audio-less.
+
+    Some cameras advertise an audio stream but never send a packet, so
+    each segment gets an audio track with nothing in it. nginx-vod counts
+    no audio track for such a clip, the same as for a video-only file, so
+    a row that claims audio while its record-time audio length is zero is
+    audio-less for playback. Left as audio-bearing, a multi-clip range
+    of these rows needs audio from every clip, every clip fails that
+    check, and the whole range 404s.
+    """
+    replaced: dict[str, Any] = {}
+
+    def demote(row: Any) -> Any:
+        if (
+            row is None
+            or row.has_audio is not True
+            or row.audio_duration is None
+            or row.audio_duration > 0
+        ):
+            return row
+        if row.path not in replaced:
+            replaced[row.path] = row._replace(has_audio=False)
+        return replaced[row.path]
+
+    result: list[CoverageInterval] = []
+    for interval in intervals:
+        main = demote(interval.main)
+        sub = demote(interval.sub)
+        if main is interval.main and sub is interval.sub:
+            result.append(interval)
+        else:
+            result.append(
+                CoverageInterval(interval.start_time, interval.end_time, main, sub)
+            )
+    return result
+
+
 def null_audio_glitches(intervals: list[CoverageInterval]) -> list[CoverageInterval]:
     """Treat video-only glitch rows on audio-bearing streams as no recording.
 
@@ -238,7 +276,9 @@ def null_audio_glitches(intervals: list[CoverageInterval]) -> list[CoverageInter
     hole the span builder skips like any recording gap. Every consumer of
     a window's coverage (the vod manifest, its realized timelines, and
     exports) goes through here, so they all agree on which rows exist.
+    Rows with an empty audio track count as video-only first.
     """
+    intervals = demote_empty_audio(intervals)
     main_audio = stream_has_audio(intervals, main=True)
     sub_audio = stream_has_audio(intervals, main=False)
     result: list[CoverageInterval] = []

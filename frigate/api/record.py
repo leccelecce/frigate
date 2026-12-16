@@ -35,6 +35,7 @@ from frigate.const import (
 from frigate.models import Event, Recordings
 from frigate.util.recording_coverage import (
     coverage_spans,
+    demote_empty_audio,
     known_video_codecs,
     realized_timelines,
     recording_overlap,
@@ -346,7 +347,8 @@ async def recordings_coverage(
     content = {
         "spans": coverage_spans(intervals),
         "codecs_compatible": len(known_video_codecs(intervals)) <= 1,
-        "streams": stream_media_summary(intervals),
+        # empty audio tracks play video-only, so the summary must say so too
+        "streams": stream_media_summary(demote_empty_audio(intervals)),
     }
 
     # pure computation (shared plan_clip, record-time keyframe index), but
