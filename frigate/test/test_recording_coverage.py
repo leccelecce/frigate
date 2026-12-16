@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from peewee import SqliteDatabase
 
 from frigate.api.media import _vod_response
+from frigate.api.record import recordings_coverage
 from frigate.const import MAX_SEGMENT_DURATION
 from frigate.models import Recordings
 from frigate.util.media import parse_playback_index
@@ -564,8 +565,18 @@ class TestVodEmptyAudioTrack(CoverageDbTestCase):
         self._insert_rows([0.0, 0.0])
         nulled = null_audio_glitches(resolve_coverage("front_door", 1000.0, 1020.0))
         assert [i.main.has_audio for i in nulled] == [False, False]
-        summary = stream_media_summary(nulled)
-        assert summary["main"]["has_audio"] is False
+
+    def test_coverage_endpoint_reports_empty_audio_as_no_audio(self):
+        self._insert_rows([0.0, 0.0])
+        response = asyncio.run(recordings_coverage("front_door", 1000.0, 1020.0))
+        streams = json.loads(response.body)["streams"]
+        assert streams["main"]["has_audio"] is False
+
+    def test_coverage_endpoint_keeps_real_audio(self):
+        self._insert_rows([10.0, 10.0])
+        response = asyncio.run(recordings_coverage("front_door", 1000.0, 1020.0))
+        streams = json.loads(response.body)["streams"]
+        assert streams["main"]["has_audio"] is True
 
     def test_mixed_with_real_audio_drops_empty_rows(self):
         # on a stream that does carry audio, an empty-audio row is a glitch
@@ -619,6 +630,20 @@ class TestParsePlaybackIndex(unittest.TestCase):
         keyframes, audio_duration = parse_playback_index(output)
         assert keyframes == [0, 1000]
         assert audio_duration == 0.128
+
+    def test_audio_packets_without_durations_report_unknown(self):
+        # ffprobe reports N/A when it cannot tell a packet's length; the
+        # track is not empty, so it must not read as 0.0
+        keyframes, audio_duration = parse_playback_index(
+            "\n".join(
+                [
+                    "video,0,0.000000,0.040000,K__",
+                    "audio,1,0.000000,N/A,K__",
+                ]
+            )
+        )
+        assert keyframes == [0]
+        assert audio_duration is None
 
     def test_no_audio_packets_reports_zero(self):
         keyframes, audio_duration = parse_playback_index(

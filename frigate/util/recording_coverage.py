@@ -228,7 +228,7 @@ def stream_has_audio(intervals: list[CoverageInterval], main: bool) -> bool:
     )
 
 
-def _demote_empty_audio(intervals: list[CoverageInterval]) -> list[CoverageInterval]:
+def demote_empty_audio(intervals: list[CoverageInterval]) -> list[CoverageInterval]:
     """Mark rows whose audio track holds no samples as audio-less.
 
     Some cameras advertise an audio stream but never send a packet, so
@@ -278,7 +278,7 @@ def null_audio_glitches(intervals: list[CoverageInterval]) -> list[CoverageInter
     exports) goes through here, so they all agree on which rows exist.
     Rows with an empty audio track count as video-only first.
     """
-    intervals = _demote_empty_audio(intervals)
+    intervals = demote_empty_audio(intervals)
     main_audio = stream_has_audio(intervals, main=True)
     sub_audio = stream_has_audio(intervals, main=False)
     result: list[CoverageInterval] = []

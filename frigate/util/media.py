@@ -977,14 +977,20 @@ async def get_playback_index(path: str) -> tuple[list[int] | None, float | None]
     return parse_playback_index(stdout.decode())
 
 
-def parse_playback_index(output: str) -> tuple[list[int], float]:
+def parse_playback_index(output: str) -> tuple[list[int], float | None]:
     """Parse ffprobe packet CSV (codec_type,stream_index,pts_time,duration_time,flags).
 
     Only the first video and first audio stream count, matching the tracks
     nginx-vod serves.
+
+    The audio length is 0.0 only for a track with no packets at all. A track
+    whose packets all lack a usable duration (ffprobe reports N/A) has an
+    unknown length, so it returns None rather than claiming the track is
+    empty.
     """
     keyframes: dict[int, list[int]] = {}
     audio: dict[int, float] = {}
+    audio_seen: set[int] = set()
     for line in output.strip().splitlines():
         parts = line.strip().split(",")
         if len(parts) != 5:
@@ -997,11 +1003,20 @@ def parse_playback_index(output: str) -> tuple[list[int], float]:
                 if "K" in flags:
                     stream.append(int(float(ts_str) * 1000))
             elif codec_type == "audio":
+                # counted before the duration parse, so a packet with an
+                # N/A length still proves the track is not empty
+                audio_seen.add(index)
                 audio[index] = audio.get(index, 0.0) + float(dur_str)
         except ValueError:
             continue
 
+    audio_duration: float | None = 0.0
+    if audio_seen:
+        first_audio = min(audio_seen)
+        # packets existed but none carried a duration: length is unknown
+        audio_duration = audio.get(first_audio) or None
+
     return (
         keyframes[min(keyframes)] if keyframes else [],
-        audio[min(audio)] if audio else 0.0,
+        audio_duration,
     )
